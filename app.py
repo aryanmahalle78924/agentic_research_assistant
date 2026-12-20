@@ -8,6 +8,7 @@ from google import genai
 from google.genai import types
 from vector_store import extract_text, chunk_text, embed_chunks
 from tools import build_tools
+from stores import get_store
 
 st.set_page_config(page_title="Agentic Research Assistant", layout="wide")
 
@@ -23,8 +24,15 @@ def get_client():
 
 client = get_client()
 
-if "chunks" not in st.session_state:
-    st.session_state.chunks = []
+
+@st.cache_resource
+def load_store():
+    # pgvector when DATABASE_URL is set (docker compose), in-memory otherwise
+    return get_store()
+
+
+store = load_store()
+
 if "history" not in st.session_state:
     st.session_state.history = []
 
@@ -38,22 +46,34 @@ with st.sidebar:
     st.header("Documents")
     uploaded = st.file_uploader("Upload PDFs", type=["pdf"], accept_multiple_files=True)
     if uploaded and st.button("Process documents"):
-        with st.spinner("Extracting and embedding..."):
-            new_chunks = []
-            for f in uploaded:
-                text = extract_text(f.read())
-                new_chunks.extend(chunk_text(text, source=f.name))
-            new_chunks = embed_chunks(client, new_chunks)
-            st.session_state.chunks.extend(new_chunks)
-        st.success(f"Indexed {len(new_chunks)} chunks from {len(uploaded)} file(s).")
+        indexed_files, total = 0, 0
+        for f in uploaded:
+            with st.spinner(f"Processing {f.name}..."):
+                try:
+                    text = extract_text(f.read())
+                    chunks = chunk_text(text, source=f.name)
+                    if not chunks:
+                        st.warning(
+                            f"{f.name}: no text found. It may be a scanned/image-only PDF, "
+                            "which needs OCR before it can be searched."
+                        )
+                        continue
+                    store.add(embed_chunks(client, chunks))
+                    indexed_files += 1
+                    total += len(chunks)
+                except Exception as e:  # show the real reason instead of failing silently
+                    st.error(f"{f.name}: failed to index: {type(e).__name__}: {e}")
+        if indexed_files:
+            st.success(f"Indexed {total} chunks from {indexed_files} file(s).")
 
-    if st.session_state.chunks:
-        sources = sorted(set(c["source"] for c in st.session_state.chunks))
+    st.caption(f"Vector store: {type(store).__name__}")
+    if store.count():
+        sources = store.sources()
         st.write("**Indexed documents:**")
         for s in sources:
             st.write(f"- {s}")
         if st.button("Clear documents"):
-            st.session_state.chunks = []
+            store.clear()
             st.rerun()
     else:
         st.info("No documents indexed yet. Try the sample PDFs in sample_docs/.")
@@ -73,7 +93,7 @@ for col, ex in zip(cols, examples):
 question = st.text_input("Your question", value=clicked or "")
 
 if st.button("Ask", type="primary") and question:
-    tools = build_tools(client, st.session_state.chunks)
+    tools = build_tools(client, store)
     with st.spinner("Thinking..."):
         response = client.models.generate_content(
             model="gemini-2.5-flash",

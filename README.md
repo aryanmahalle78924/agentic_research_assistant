@@ -5,7 +5,9 @@ questions in plain English. The agent decides for itself whether to search
 your documents, search the web, or do a calculation, and can chain more than
 one of those together to answer a question.
 
-**Stack:** Python · Streamlit · Gemini API (`google-genai`) · Gemini embeddings · ddgs (web search)
+**Stack:** Python · Streamlit · Gemini API (`google-genai`) · Gemini embeddings · PostgreSQL + pgvector · Docker · GitHub Actions · ddgs (web search)
+
+![CI](https://github.com/aryanmahalle78924/agentic_research_assistant/actions/workflows/ci.yml/badge.svg)
 
 ## Screenshot
 
@@ -13,8 +15,10 @@ one of those together to answer a question.
 
 ## How it works
 
-1. **Upload & index** — PDFs are split into overlapping chunks, embedded with
-   Gemini's embedding model, and kept in memory as vectors.
+1. **Upload & index** — PDFs are split into overlapping chunks and embedded
+   with Gemini's embedding model (768 dimensions). Vectors go into a pluggable
+   store: **PostgreSQL + pgvector** with an HNSW cosine index when
+   `DATABASE_URL` is set, or an in-memory numpy store otherwise.
 2. **Ask a question** — the question goes to Gemini along with three tools:
    `search_documents`, `web_search`, and `calculate`.
 3. **Agent decides** — Gemini's function calling picks which tool(s) to call
@@ -41,6 +45,28 @@ cp .env.example .env
 pip install -r requirements.txt
 streamlit run app.py
 ```
+
+## Run with Docker (pgvector)
+
+```bash
+cp .env.example .env        # add your GEMINI_API_KEY
+docker compose up --build   # Postgres + pgvector and the app
+```
+
+Open http://localhost:8501. The sidebar shows `Vector store: PgVectorStore`.
+Indexed documents now survive app restarts, and re-uploading a file replaces
+its old chunks instead of duplicating them.
+
+## Tests and CI
+
+```bash
+pip install -r requirements-dev.txt
+pytest -v                   # pgvector test runs when DATABASE_URL is set
+```
+
+GitHub Actions runs lint (ruff) and the full test suite against a real
+`pgvector/pgvector:pg16` service container on every push, then builds the
+Docker image.
 
 ## Try it
 
@@ -72,8 +98,13 @@ Upload both from the sidebar, then try:
 ```
 agentic-research-assistant/
 ├── app.py             # Streamlit UI
-├── vector_store.py     # PDF chunking + Gemini embeddings + cosine similarity search
+├── vector_store.py     # PDF chunking + Gemini embeddings
+├── stores.py           # InMemoryStore and PgVectorStore (same interface)
 ├── tools.py            # the three agent tools (search_documents, web_search, calculate)
+├── tests/              # chunking, safe calculator, both stores
+├── Dockerfile
+├── docker-compose.yml  # app + pgvector/pgvector:pg16
+├── .github/workflows/ci.yml
 ├── sample_docs/        # demo PDFs + the script that generates them
 ├── screenshots/
 ├── .env.example
@@ -90,5 +121,9 @@ agentic-research-assistant/
 - `calculate` uses Python's `ast` module to evaluate expressions, restricted
   to a small allow-list of arithmetic operators. It cannot execute arbitrary
   code, unlike a raw `eval()`.
-- Documents are stored in memory for the session only (`st.session_state`) —
-  nothing persists to disk beyond the uploaded PDFs themselves.
+- **Why two stores:** in-memory keeps the zero-setup demo; pgvector is what
+  you'd run for real — persistent, shared between users, and the similarity
+  search (`ORDER BY embedding <=> query`) runs inside Postgres on an HNSW
+  index instead of scoring every chunk in Python.
+- Embeddings are requested at 768 dimensions: smaller storage and within
+  pgvector's 2,000-dimension limit for HNSW indexes.

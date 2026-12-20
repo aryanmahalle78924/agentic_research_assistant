@@ -5,9 +5,8 @@ and how to call it (automatic function calling), so keep both accurate.
 """
 import ast
 import operator
-from ddgs import DDGS
 
-from vector_store import top_k_chunks
+from vector_store import embed_query
 
 _SAFE_OPS = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
@@ -26,9 +25,18 @@ def _safe_eval(node):
     raise ValueError("Unsupported expression")
 
 
-def build_tools(client, chunks: list[dict]):
+def safe_calculate(expression: str) -> str:
+    """Evaluates arithmetic only: no names, calls or attribute access."""
+    try:
+        tree = ast.parse(expression, mode="eval").body
+        return str(_safe_eval(tree))
+    except Exception as e:
+        return f"Could not evaluate expression: {e}"
+
+
+def build_tools(client, store):
     """Returns the tool functions bound to this session's client and
-    uploaded document chunks, ready to pass into GenerateContentConfig(tools=...)."""
+    document store, ready to pass into GenerateContentConfig(tools=...)."""
 
     def search_documents(query: str) -> str:
         """Search the uploaded documents for information relevant to the query.
@@ -38,9 +46,9 @@ def build_tools(client, chunks: list[dict]):
         Args:
             query: what to search for in the uploaded documents.
         """
-        if not chunks:
+        if store.count() == 0:
             return "No documents have been uploaded yet."
-        matches = top_k_chunks(client, query, chunks, k=4)
+        matches = store.search(embed_query(client, query), k=4)
         if not matches:
             return "No relevant passages found in the uploaded documents."
         return "\n\n---\n\n".join(f"[{m['source']}]\n{m['text']}" for m in matches)
@@ -54,6 +62,8 @@ def build_tools(client, chunks: list[dict]):
             query: what to search for on the web.
         """
         try:
+            from ddgs import DDGS
+
             with DDGS() as ddgs:
                 results = list(ddgs.text(query, max_results=5))
         except Exception as e:
@@ -69,10 +79,6 @@ def build_tools(client, chunks: list[dict]):
         Args:
             expression: a mathematical expression using +, -, *, /, %, ** and numbers.
         """
-        try:
-            tree = ast.parse(expression, mode="eval").body
-            return str(_safe_eval(tree))
-        except Exception as e:
-            return f"Could not evaluate expression: {e}"
+        return safe_calculate(expression)
 
     return [search_documents, web_search, calculate]
